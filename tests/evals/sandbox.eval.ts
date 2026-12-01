@@ -56,11 +56,8 @@ describe("eval: code sandbox on the AIE fixture", () => {
 });
 
 describe("eval: sandbox + runner selection", () => {
-  it("selectSandbox honours REHEARSAL_SANDBOX and falls back gracefully", async () => {
-    expect((await selectSandbox({ REHEARSAL_SANDBOX: "node" })).name).toBe("node-vm-worker");
-    // No Sandbox binding exists outside a Cloudflare runtime: explicit + auto both land on node.
-    expect((await selectSandbox({ REHEARSAL_SANDBOX: "cloudflare" })).name).toBe("node-vm-worker");
-    expect((await selectSandbox({})).name).toBe("node-vm-worker");
+  it("selectSandbox falls back to the node worker outside a Cloudflare runtime", async () => {
+    expect((await selectSandbox()).name).toBe("node-vm-worker");
   });
 
   it("agent verify is opt-in and gated on the runner's model support", () => {

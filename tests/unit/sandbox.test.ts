@@ -8,8 +8,14 @@ const html = readFileSync(path.join(__dirname, "..", "evals", "fixtures", "aie-c
 const URL_ = "https://aie-code-2026.example/";
 const sandbox = new NodeCodeSandbox();
 const run = (code: string, timeoutMs?: number) => sandbox.run({ code, target: { kind: "html", html, url: URL_ }, timeoutMs });
+const cfEnv: { Sandbox?: object } = {};
 
-afterEach(() => vi.restoreAllMocks());
+vi.mock("@opennextjs/cloudflare", () => ({ getCloudflareContext: async () => ({ env: cfEnv }) }));
+
+afterEach(() => {
+  delete cfEnv.Sandbox;
+  vi.restoreAllMocks();
+});
 
 describe("NodeCodeSandbox", () => {
   it("passes assertions, captures console, returns report output", async () => {
@@ -91,11 +97,20 @@ describe("NodeCodeSandbox", () => {
 });
 
 describe("selectSandbox", () => {
-  it("node / cloudflare-off-CF / auto all resolve to node", async () => {
-    expect((await selectSandbox({ REHEARSAL_SANDBOX: "node" })).name).toBe("node-vm-worker");
-    expect((await selectSandbox({ REHEARSAL_SANDBOX: "cloudflare" })).name).toBe("node-vm-worker");
-    expect((await selectSandbox({ REHEARSAL_SANDBOX: "auto" })).name).toBe("node-vm-worker");
-    expect(await sandboxName({})).toBe("node-vm-worker");
+  it("selects the node worker without a Sandbox binding", async () => {
+    expect((await selectSandbox()).name).toBe("node-vm-worker");
+    expect(await sandboxName()).toBe("node-vm-worker");
+  });
+
+  it("selects the Cloudflare adapter with a Sandbox binding and falls back on an unusable stub", async () => {
+    cfEnv.Sandbox = { getByName: () => undefined };
+    const selected = await selectSandbox();
+    expect(selected.name).toBe("cloudflare-sandbox");
+    const result = await selected.run({
+      code: 'assert("ok", page.exists("p"))',
+      target: { kind: "html", html: "<p>hi</p>" },
+    });
+    expect(result.success).toBe(true);
   });
 });
 

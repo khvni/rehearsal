@@ -62,5 +62,3 @@ export interface CodeSandbox {
   readonly name: string;
   run(args: SandboxRunArgs): Promise<SandboxRunResult>;
 }
-
-export type SandboxPreference = "auto" | "node" | "cloudflare";
