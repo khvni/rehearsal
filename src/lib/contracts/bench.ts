@@ -71,7 +71,7 @@ export const FixtureSiteManifest = z.object({
   /** Serve a deterministic stub page for unmapped paths under mountPath. */
   stubMissing: z.boolean().default(false),
   /** Clock pinned during the run (stale-date findings); ISO instant. */
-  referenceNow: z.string().datetime().optional(),
+  referenceNow: z.iso.datetime().optional(),
   expectedSiteType: SiteType.optional(),
   expectedIntentCategory: IntentCategory.optional(),
   /** Endpoint classes that must be discovered. */
