@@ -5,8 +5,8 @@ import { z } from "zod";
 
 /** What sandboxed test code runs against: static HTML (fixture or rebuilt mockup) or a live URL. */
 export const SandboxTarget = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("html"), html: z.string(), url: z.string().url().optional() }),
-  z.object({ kind: z.literal("url"), url: z.string().url() }),
+  z.object({ kind: z.literal("html"), html: z.string(), url: z.url().optional() }),
+  z.object({ kind: z.literal("url"), url: z.url() }),
 ]);
 export type SandboxTarget = z.infer<typeof SandboxTarget>;
 

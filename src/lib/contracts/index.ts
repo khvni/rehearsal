@@ -96,7 +96,7 @@ export type ActionNode = z.infer<typeof ActionNode>;
 
 export const SiteState = z.object({
   stateId: z.string(),
-  url: z.string().url(),
+  url: z.url(),
   viewport: Viewport,
   pageTitle: z.string(),
   visibleText: z.string(),
@@ -413,7 +413,7 @@ export const SpecChange = z.preprocess(
 export type SpecChange = z.infer<typeof SpecChange>;
 
 export const SpecReport = z.object({
-  targetUrl: z.string().url(),
+  targetUrl: z.url(),
   goal: z.string(),
   generatedAt: z.string(),
   baselineRunIds: z.array(z.string()).default([]),
@@ -434,7 +434,7 @@ export type SpecReport = z.infer<typeof SpecReport>;
 export const Endpoint = z.object({
   endpointId: z.string(),
   class: EndpointClass,
-  url: z.string().url(),
+  url: z.url(),
   label: z.string(),
   weight: z.number().min(0).max(1),
   /** Graph state that *is* the endpoint (when it was discovered as a page). */
@@ -594,7 +594,7 @@ export type RebuiltPage = z.infer<typeof RebuiltPage>;
 export const BlockType = z.enum(["hero", "hero-split", "feature-split", "feature-list", "card-grid", "resource-index", "article-body", "faq", "table", "quote", "team", "logo-row", "cta-band", "contact", "link-list"]);
 export type BlockType = z.infer<typeof BlockType>;
 export const RebuildSitePage = z.object({
-  path: z.string().regex(/^\/(?!\/)/), sourceUrl: z.string().url(), title: z.string(),
+  path: z.string().regex(/^\/(?!\/)/), sourceUrl: z.url(), title: z.string(),
   mode: z.enum(["persuade", "read", "operate", "experience"]),
   primaryAction: z.object({ label: z.string(), href: z.string() }).optional(),
   blocks: z.array(z.object({ type: BlockType, purpose: z.string(), notes: z.string().optional() })),
@@ -604,7 +604,7 @@ export const RebuildSitePage = z.object({
 export type RebuildSitePage = z.infer<typeof RebuildSitePage>;
 export const RebuildGap = z.object({
   round: z.number().int().min(1).max(4).default(1),
-  candidates: z.array(z.object({ path: z.string(), sourceUrl: z.string().url() })),
+  candidates: z.array(z.object({ path: z.string(), sourceUrl: z.url() })),
   cursor: z.number().int().nonnegative(),
   limit: z.number().int().nonnegative(),
   skipped: z.number().int().nonnegative(),
@@ -657,7 +657,7 @@ export type UsageReport = z.infer<typeof UsageReport>;
 /** One self-contained mockup page stored on the experiment; served raw under /experiments/{id}/preview/. */
 export const MockupPage = z.object({
   slug: z.string().regex(/^[a-z0-9][a-z0-9-]*$/),
-  sourceUrl: z.string().url(),
+  sourceUrl: z.url(),
   title: z.string(),
   summary: z.string(),
   /** Full HTML document; already sanitized — no scripts, no external resources. */
@@ -786,7 +786,7 @@ export type RunCheckpoint = z.infer<typeof RunCheckpoint>;
 
 export const Experiment = z.object({
   id: z.string(),
-  targetUrl: z.string().url(),
+  targetUrl: z.url(),
   goal: z.string(),
   /** Where `goal` came from: the request, a first-page probe's inference, or a generic default when the probe failed. */
   goalSource: z.enum(["user", "inferred", "default"]).default("user"),
@@ -861,8 +861,8 @@ export type SitePreflight = z.infer<typeof SitePreflight>;
 
 export const SiteRunSummary = z.object({
   site: z.string(),
-  url: z.string().url(),
-  targetUrl: z.string().url(),
+  url: z.url(),
+  targetUrl: z.url(),
   goal: z.string(),
   status: z.enum(["complete", "blocked", "disallowed", "timeout", "error"]),
   failureReason: z.string().optional(),

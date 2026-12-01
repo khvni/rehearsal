@@ -191,7 +191,7 @@ export function seedPageContent(exp: Experiment, goal: RebuildGoal): RebuildPage
 
 // ── LLM content ─────────────────────────────────────────────────────────────
 
-const LinkSchema = z.object({ label: z.string().min(1).max(80), url: z.string().url() });
+const LinkSchema = z.object({ label: z.string().min(1).max(80), url: z.url() });
 const LlmPage = z.object({
   slug: z.string().min(1),
   hero: z
@@ -199,7 +199,7 @@ const LlmPage = z.object({
       heading: z.string().min(1).max(140),
       lede: z.string().max(400).optional(),
       ctaLabel: z.string().min(1).max(60).optional(),
-      ctaUrl: z.string().url().optional(),
+      ctaUrl: z.url().optional(),
       statusLine: z.string().max(120).optional(),
     })
     .optional(),
