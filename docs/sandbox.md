@@ -41,11 +41,10 @@ The code's scope is deliberately small: `assert(name, cond)`, `console`, `page`
 (a read-only `SandboxPage` over a linkedom document: `text`, `count`, `exists`, `attr`,
 `title`, `url`), `report(value)`, and language builtins. No `require`, `process`, `fetch`.
 
-### Adapters — `selectSandbox(env)` from `REHEARSAL_SANDBOX`
+### Adapter selection
 
-| `auto` (default) | `cloudflare` | `node` |
-|---|---|---|
-| Cloudflare adapter when a `Sandbox` binding resolves, else node | Cloudflare, falling back to node with a logged warning when unbound | node worker, always |
+`selectSandbox()` uses the Cloudflare adapter when a `Sandbox` binding resolves and the
+node worker otherwise.
 
 - **node** (`sandbox/node.ts`, `node-vm-worker`) — the CI/dev path, zero keys, fully
   hermetic on `kind:"html"` targets. Belt and suspenders: `node:vm` isolates the API
@@ -56,13 +55,12 @@ The code's scope is deliberately small: `assert(name, cond)`, `console`, `page`
   Resolves `env.Sandbox` via `getCloudflareContext({async:true})`, gets a stub with
   `getByName(name).run(script)`, ships a self-contained harness (`node harness.cjs` on a
   base64 payload) into the container, and parses the last JSON line of stdout.
-  Missing binding/stub/exec failure → `SandboxUnavailableError` → falls back to the
-  injected node adapter (AGENTS.md rule 4: never crash on missing config).
+  If the stub is unusable or exec fails, the adapter raises `SandboxUnavailableError`
+  and falls back to the injected node adapter.
 
 ### Enabling the Cloudflare adapter
 
-The binding is intentionally not provisioned in `terraform/` yet (`REHEARSAL_SANDBOX` is
-`NOT_DEPLOYED` in scripts/verify-facts.ts). To turn it on:
+The binding isn't provisioned yet. To enable the Cloudflare adapter:
 
 1. Enable Containers access on the Cloudflare account.
 2. Author the `Sandbox` Durable Object (the SDK's `examples/minimal` shape): a
@@ -73,7 +71,6 @@ The binding is intentionally not provisioned in `terraform/` yet (`REHEARSAL_SAN
    re-exports the built handler plus the DO.
 3. In `wrangler.jsonc`: a `containers` entry naming the image, `durable_objects` binding
    `Sandbox` → class `Sandbox`, and `new_classes: ["Sandbox"]` under migrations.
-4. Set `REHEARSAL_SANDBOX=cloudflare` (or leave `auto`) on the Worker.
 
 ## `runAgentTask` (src/lib/browser/agent.ts)
 
