@@ -37,13 +37,12 @@ type Ruleset = z.infer<typeof RulesetSchema>;
 
 const Severity = z.enum(["bug", "security", "code_quality", "style"]);
 const ReviewPolicySchema = z
-  .object({
+  .looseObject({
     blocking_severities: z.array(Severity).min(1),
     non_blocking_severities: z.array(Severity),
     max_review_rounds: z.number().int().positive(),
     escalate_to: z.string().min(1),
   })
-  .passthrough()
   .refine((p) => !p.blocking_severities.some((s) => p.non_blocking_severities.includes(s)), {
     message: "a severity cannot be both blocking and non-blocking",
   });
