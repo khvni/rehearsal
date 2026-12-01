@@ -142,7 +142,7 @@ const Tabs = forwardRef<HTMLDivElement, TabsProps>(
             ref={(node: HTMLDivElement | null) => {
               containerRef.current = node;
               if (typeof ref === "function") ref(node);
-              else if (ref) (ref as React.MutableRefObject<HTMLDivElement | null>).current = node;
+              else if (ref) (ref as React.RefObject<HTMLDivElement | null>).current = node;
             }}
             onMouseMove={handleMouseMove}
             onMouseLeave={handleMouseLeave}
@@ -348,7 +348,7 @@ const TabsItem = forwardRef<HTMLButtonElement, TabsItemProps>(
         ref={(node: HTMLButtonElement | null) => {
           internalRef.current = node;
           if (typeof ref === "function") ref(node);
-          else if (ref) (ref as React.MutableRefObject<HTMLButtonElement | null>).current = node;
+          else if (ref) (ref as React.RefObject<HTMLButtonElement | null>).current = node;
         }}
         value={String(index)}
         data-fluid-hover-index={index}
