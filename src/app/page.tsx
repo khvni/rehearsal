@@ -91,7 +91,7 @@ export default function Home() {
   const example = experiments?.find((experiment) => experiment.exampleEligible);
   const visibleExperiments = showAll ? experiments : experiments?.slice(0, 4);
 
-  async function start(event: React.FormEvent) {
+  async function start(event: React.SubmitEvent<HTMLFormElement>) {
     event.preventDefault();
     if (submitLock.current) return;
     setError("");
