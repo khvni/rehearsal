@@ -38,7 +38,7 @@ pre-push:
     # when tsgo runs, its verdict is final — `||` would mask a tsgo-only error
     # whenever tsc passed.
     - name: typecheck
-      run: if [ -x node_modules/.bin/tsgo ]; then node_modules/.bin/tsgo --noEmit; else npx tsc --noEmit; fi
+      run: if [ -x node_modules/.bin/tsgo ]; then node_modules/.bin/tsgo --noEmit --tsBuildInfoFile tsconfig.tsgo.tsbuildinfo; else npx tsc --noEmit; fi
 
     - name: skill-sync
       run: npx tsx scripts/check-skill-sync.ts
