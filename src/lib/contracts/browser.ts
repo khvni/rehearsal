@@ -139,8 +139,9 @@ export interface BrowserRunner {
    * with a batched Jev scoring call until it reaches the goal or drops off.
    * Present only on backends that can run the loop (Function runner, Stagehand,
    * Playwright, fixture sites); simulate falls back to seeded sampling when absent.
+   * The hosted Function runner honors a caller's slice-wide abort signal.
    */
-  runPersonaJourney?(args: PersonaJourneyArgs): Promise<AgentJourney>;
+  runPersonaJourney?(args: PersonaJourneyArgs, signal?: AbortSignal): Promise<AgentJourney>;
   /**
    * Fetch `url` once for a whole swarm; runPersonaSwarm passes the result back
    * as PersonaJourneyArgs.landing so every agent replays it instead of

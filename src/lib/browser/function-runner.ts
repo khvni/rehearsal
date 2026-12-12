@@ -69,10 +69,11 @@ export class BrowserbaseFunctionRunner implements BrowserRunner {
     return out.run;
   }
 
-  async runPersonaJourney(args: PersonaJourneyArgs): Promise<AgentJourney> {
-    await assertPublicUrl(args.url);
+  async runPersonaJourney(args: PersonaJourneyArgs, signal?: AbortSignal): Promise<AgentJourney> {
+    signal?.throwIfAborted();
     // The Jev client cannot cross the wire (JSON drops its methods); the Function selects its own from its secrets.
-    const out = (await this.call({ op: "runPersonaJourney", args: omit(args, ["jev"]) })) as {
+    const params: BrowserFunctionParams = { op: "runPersonaJourney", args: omit(args, ["jev"]) };
+    const out = (await this.callPersonaJourney(params, signal)) as {
       journey: AgentJourney;
       shots?: { name: string; png: string }[];
     };
@@ -82,6 +83,21 @@ export class BrowserbaseFunctionRunner implements BrowserRunner {
       journey.dropOff.screenshotPath = this.saveShot(shots[shots.length - 1].name, shots[shots.length - 1].png);
     }
     return journey;
+  }
+
+  private async callPersonaJourney(params: BrowserFunctionParams, signal?: AbortSignal): Promise<unknown> {
+    if (!signal) return this.call(params);
+    // DNS and the shared robots cache cannot be cancelled per journey.
+    let abort!: () => void;
+    const cancelled = new Promise<never>((_, reject) => {
+      abort = () => reject(signal.reason);
+      signal.addEventListener("abort", abort, { once: true });
+    });
+    try {
+      return await Promise.race([this.call(params, signal), cancelled]);
+    } finally {
+      signal.removeEventListener("abort", abort);
+    }
   }
 
   /** Best-effort evidence write — read-only runtimes degrade to keeping the (remote) path name. */
@@ -124,12 +140,14 @@ export class BrowserbaseFunctionRunner implements BrowserRunner {
     return (await res.json()) as Invocation;
   }
 
-  private async call(params: BrowserFunctionParams): Promise<unknown> {
+  private async call(params: BrowserFunctionParams, budget?: AbortSignal): Promise<unknown> {
     // Hosted ops keep the politeness contract caller-side: each Function
     // invocation is its own process, so only this gate can space invocations
     // on one host apart — robots.txt first, then the per-host slot.
     const target = await assertPublicUrl(String(params.args.url));
+    budget?.throwIfAborted();
     if (!(await robotsAllows(target))) throw new Error(`robots.txt disallows ${target.pathname}`);
+    budget?.throwIfAborted();
     await politeDelay(target);
     const timeoutMs = this.opts.timeoutMs ?? 180_000;
     const pollMs = this.opts.pollMs ?? 2_000;
@@ -143,13 +161,16 @@ export class BrowserbaseFunctionRunner implements BrowserRunner {
       );
     // Every API call is cut off at the operation deadline, so slow responses cannot overrun the budget.
     const request = async (path: string, inv?: Invocation, init?: RequestInit) => {
+      budget?.throwIfAborted();
       const ms = remaining();
       if (ms <= 0) throw timedOut(inv);
-      const signal = AbortSignal.timeout(ms);
+      const timeout = AbortSignal.timeout(ms);
+      const signal = budget ? AbortSignal.any([budget, timeout]) : timeout;
       try {
         return await this.api(path, { ...init, signal });
       } catch (e) {
-        if (signal.aborted) throw timedOut(inv);
+        budget?.throwIfAborted();
+        if (timeout.aborted) throw timedOut(inv);
         throw e;
       }
     };
@@ -160,6 +181,7 @@ export class BrowserbaseFunctionRunner implements BrowserRunner {
     while (!TERMINAL.has(inv.status)) {
       const ms = Math.min(pollMs, remaining());
       if (ms <= 0) throw timedOut(inv);
+      budget?.throwIfAborted();
       await this.sleep(ms);
       inv = await request(`/v1/functions/invocations/${inv.id}`, inv);
     }

@@ -103,6 +103,7 @@ export async function runPersonaSwarm(args: {
   intents?: IntentProfile[];
   config: ExperimentConfig;
   viewport: Viewport;
+  signal?: AbortSignal;
   /** Optional injected decision client (e.g. a fixture in tests), deduped across the swarm; runners select their own when absent. */
   jev?: JevClient;
 }): Promise<PersonaSwarm> {
@@ -149,18 +150,12 @@ export async function runPersonaSwarm(args: {
         const agentId = `agent-${String(i).padStart(4, "0")}`;
         const seed = config.seed * 100003 + i;
         try {
-          journeys[i] = await run.call(runner, {
-            agentId,
-            url,
-            viewport,
-            persona: personas[i],
-            goal,
-            assertions,
-            seed,
-            maxSteps: config.maxStepsPerAgent,
-            jev,
-            landing,
-          });
+          args.signal?.throwIfAborted();
+          journeys[i] = await run.call(
+            runner,
+            { agentId, url, viewport, persona: personas[i], goal, assertions, seed, maxSteps: config.maxStepsPerAgent, jev, landing },
+            args.signal,
+          );
         } catch {
           journeys[i] = {
             agentId,

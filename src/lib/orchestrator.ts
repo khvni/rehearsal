@@ -92,6 +92,11 @@ function stepBudgetMs(): number {
   return Number.isFinite(v) && v >= 1_000 ? v : 20_000;
 }
 
+// Five hosted starts take up to ~10s in politeDelay, with time left for Function work and persistence.
+const BROWSERBASE_SWARM_CAP = 5;
+const SIMULATE_SAVE_MARGIN_MS = 2_000;
+const SIMULATE_PREP_CALL_MS = 3_000;
+
 /** A run with no activity for this long is treated as stalled and can be resumed via `resume()` (or any poll). */
 function stallMs(): number {
   const v = Number(process.env.REHEARSAL_STALL_MS);
@@ -512,7 +517,7 @@ export class Orchestrator {
     }
     const stageFns: Record<string, (deadline?: number, resume?: DiscoverCheckpoint, attempt?: number) => Promise<unknown>> = {
       discover: (d, r, a) => this.runDiscover(id, { deadline: d, now: opts?.now, resume: r, attempt: a }),
-      simulate: () => this.runSimulate(id),
+      simulate: (d) => this.runSimulate(id, { deadline: d, now: opts?.now }),
       verify: () => this.runVerify(id),
       analyze: (d, _r, a) => this.runAnalyze(id, { deadline: d, now: opts?.now, attempt: a }),
       compare: () => this.runCompare(id),
@@ -1299,7 +1304,12 @@ export class Orchestrator {
   }
 
   /** Stage 2 — score actions with Jev, run seeded simulation, verify top paths. */
-  private async runSimulate(id: string): Promise<Experiment> {
+  private async runSimulate(id: string, opts?: { deadline?: number; now?: () => number }): Promise<Experiment> {
+    const now = opts?.now ?? Date.now;
+    const hosted = this.runner.name === "browserbase-function" && typeof this.runner.runPersonaJourney === "function";
+    const deadline = opts?.deadline ?? now() + stepBudgetMs();
+    const remaining = () => deadline - now() - SIMULATE_SAVE_MARGIN_MS;
+    const prepTimeout = () => hosted ? Math.max(1, Math.min(SIMULATE_PREP_CALL_MS, remaining())) : undefined;
     const experiment = await this.mustGet(id);
     if (!experiment.graph || experiment.graph.states.length === 0) {
       await this.runDiscover(id);
@@ -1313,19 +1323,23 @@ export class Orchestrator {
       if (!start) throw new RehearsalError("DISCOVERY_EMPTY", "Discovery captured no states; rerun discover before simulate");
 
       // Assertions: from LLM objective compile (fixture fallback = keyword text check).
-      exp.assertions = await this.compileAssertions(exp.goal);
+      exp.assertions = await this.compileAssertions(exp.goal, prepTimeout());
       await this.emit(id, "simulate", "info", `Compiled ${exp.assertions.length} assertions for the goal`);
-      if (!exp.endpoints) await this.mapIntents(exp);
+      if (!exp.endpoints) await this.mapIntents(exp, prepTimeout());
       const goalAssertions = [...exp.assertions, ...endpointGoalAssertions(exp.graph, exp.intents?.[0], exp.endpoints)];
 
       if (typeof this.runner.runPersonaJourney === "function") {
         // Emergent journeys: bounded persona swarm navigating the real site.
+        const maxAgents = hosted ? Math.min(config.maxAgents, BROWSERBASE_SWARM_CAP) : config.maxAgents;
+        const maxConcurrentAgents = Math.min(config.maxConcurrentAgents, maxAgents);
         await this.emit(
           id,
           "simulate",
           "info",
-          `Swarming ${config.maxAgents} persona agents over ${exp.targetUrl} (≤${config.maxStepsPerAgent} steps each, ${config.maxConcurrentAgents} concurrent)`,
+          `Swarming ${maxAgents} persona agents over ${exp.targetUrl} (≤${config.maxStepsPerAgent} steps each, ${maxConcurrentAgents} concurrent)${hosted && maxAgents < config.maxAgents ? ` — Browserbase cap (requested ${config.maxAgents})` : ""}`,
         );
+        const ms = remaining();
+        const signal = hosted ? (ms > 0 ? AbortSignal.timeout(ms) : AbortSignal.abort()) : undefined;
         exp.swarm = await runPersonaSwarm({
           runner: this.runner,
           url: exp.targetUrl,
@@ -1333,10 +1347,14 @@ export class Orchestrator {
           assertions: goalAssertions,
           endpoints: exp.endpoints,
           intents: exp.intents,
-          config,
+          config: { ...config, maxAgents, maxConcurrentAgents },
           viewport: VIEWPORTS[config.viewports[0]],
           jev: this.jev,
+          signal,
         });
+        if (signal?.aborted) {
+          await this.emit(id, "simulate", "info", "Browserbase swarm reached the slice deadline — stopped waiting for unfinished journeys");
+        }
         exp.simulations = journeysToTrajectories(exp.swarm, graph);
         const reached = exp.swarm.journeys.filter((j) => j.outcome === "goal-reached").length;
         const dropped = exp.swarm.journeys.length - reached;
@@ -1948,14 +1966,14 @@ export class Orchestrator {
     });
   }
 
-  private async compileAssertions(goal: string): Promise<Assertion[]> {
+  private async compileAssertions(goal: string, timeoutMs?: number): Promise<Assertion[]> {
     try {
       const raw = await this.llm.complete(
         `Convert this website-visit objective into 2-3 machine-checkable assertions.
 Kinds: text-present, text-absent, element-visible, element-present, title-matches, url-matches.
 GOAL: ${goal}
 Return ASSERTION_LIST as a JSON array of {kind, value, selector?}.`,
-        { json: true },
+        { json: true, timeoutMs },
       );
       const parsed: unknown = JSON.parse(raw.replace(/```json|```/g, "").trim());
       if (Array.isArray(parsed)) {
