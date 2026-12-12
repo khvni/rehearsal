@@ -1618,7 +1618,7 @@ export class Orchestrator {
   /** Stage 5 — propose + apply variant, re-verify, compare. */
   private async runCompare(id: string, opts?: { deadline?: number; now?: () => number }): Promise<Experiment> {
     const e = await this.mustGet(id);
-    if (e.findings.length === 0) await this.runAnalyze(id, opts);
+    if (e.findings.length === 0) await this.runAnalyze(id);
     const exp = (await this.mustGet(id))!;
     await this.update(exp, "comparing");
     return withTrace("compare", { experimentId: id, targetUrl: exp.targetUrl }, async () => {
@@ -1728,7 +1728,7 @@ export class Orchestrator {
   /** Stage 6 — the deliverable: spec.md of all changes + rebuild plan. */
   private async runSpec(id: string, opts?: { deadline?: number; now?: () => number }): Promise<Experiment | { complete: false }> {
     const e = await this.mustGet(id);
-    if (e.comparisons.length === 0 && e.variants.length === 0) await this.runCompare(id, opts);
+    if (e.comparisons.length === 0 && e.variants.length === 0) await this.runCompare(id);
     const exp = (await this.mustGet(id))!;
     return withTrace("spec", { experimentId: id, targetUrl: exp.targetUrl }, async () => {
       // Spec + mockup are two model calls that can outlast one Workers slice: the
