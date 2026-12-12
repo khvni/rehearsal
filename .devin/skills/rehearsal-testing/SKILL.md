@@ -19,6 +19,15 @@ eval cases.** `npm run check:skill-sync` fails the build otherwise.
 - `spec` — SpecReport generated (one change per finding, each with an ordered `steps` edit list); spec.md written under data/experiments/<id>/; per-run model usage (`experiment.usage`, `llm` + `jev` call/token totals) is stamped on every save and each call logged as a `llm-call`/`jev-call` telemetry event; the spec call itself is bounded to the slice's remaining budget (`timeoutMs`, `LLM_CALL_FLOOR_MS` floor) so a suspension still lands its checkpoint, and `runCheckpoint.specRegenerated` marks a spec written during this run's slices — a resumed rerun never reuses a pre-`rescannedAt` leftover. The spec-applied site mockup is generated in the same stage, page by page so it survives step slices: one Gemini `mockup` call per page a spec change touches (the rest render the deterministic grayscale-wireframe template), persisted after each page with a `partial` flag so a suspended slice resumes from the finished prefix; every page is forced through `enforceMockupWireframe` (colors → luminance gray, generic sans stack, the site's name → "Preview") regardless of what the model wrote. A resume retry reuses a stored complete mockup only when it was generated under this run's spec (`generatedAt` ≥ the spec's and not pre-`rescannedAt`), an explicit spec rerun regenerates it, and the stage completes without a mockup once attempts reach `MAX_STAGE_SLICES - 1` (9) resumed slices. Stored as experiment.mockup, served at /experiments/:id/preview/[/slug]
 - `rebuild` — crawled facts + spec → whole-site plan → semantic pages in one fixed, neutral wireframe system (`/experiments/:id/rb/`); planner cannot override theme tokens. Default Impeccable-derived structural check retries once, then uses the deterministic wireframe instead of flagged output; actual Impeccable CLI scans generated directory, comparison/disclosure, reading and fallback documents via `npm run design:check:rebuild` (CI renders desktop/mobile). Legacy per-goal output remains at /experiments/:id/rebuild[/slug]. Opt-in: a full run stops at spec; rebuild runs only via `POST /api/experiments/:id/rebuild`.
 
+Browserbase simulation caps hosted starts at five. It defers when only the
+slice's save margin remains and saves only settled outcomes when the deadline
+interrupts the swarm. If no hosted journey settles, simulate samples the
+discovered graph without model calls or another swarm. Hosted verification keeps
+replays that finish within the slice and reports when the rest time out. It can
+replay landing-page successes without recorded actions; compare skips these
+baselines for findings on other pages. Stagehand discovery checks document
+requests before sending them, including redirect hops.
+
 ## Run lifecycle (not a pipeline stage)
 
 - `POST /api/experiments` returns the `Experiment` as soon as the record exists (`status: "queued"`); the pipeline runs as a background job via `scheduleRun` (`ctx.waitUntil` on Workers through `src/lib/jobs.ts`, detached promise elsewhere) that waits for a `withRunSlot` slot and the per-experiment lock, and marks the experiment `failed` on unhandled errors.

@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentJourney, PersonaJourneyArgs } from "@/lib/contracts";
 import { VIEWPORTS } from "@/lib/contracts";
+import { browserbase, Stagehand } from "@browserbasehq/stagehand";
+import { chromium } from "playwright";
 
 // The runners under test import "../fetch/guards"; mock it so robotsAllows and
 // politeDelay are observable spies over the real implementations and
@@ -41,7 +43,7 @@ vi.mock("@browserbasehq/stagehand", () => ({
 
 import { BrowserbaseFunctionRunner } from "@/lib/browser/function-runner";
 import { StagehandRunner } from "@/lib/browser/stagehand";
-import { politeDelay, robotsAllows } from "@/lib/fetch/guards";
+import { assertPublicUrl, politeDelay, robotsAllows } from "@/lib/fetch/guards";
 
 const mockedRobots = vi.mocked(robotsAllows);
 const mockedDelay = vi.mocked(politeDelay);
@@ -173,6 +175,55 @@ describe("BrowserbaseFunctionRunner politeness", () => {
 });
 
 describe("StagehandRunner politeness", () => {
+  it.each([false, true])("blocks a non-public redirect before continuing the request (patches: %s)", async (patched) => {
+    const start = "http://93.184.215.14/";
+    const publicHop = new URL("/next", start).href;
+    const blocked = "http://127.0.0.1/";
+    vi.mocked(assertPublicUrl).mockImplementation(hoisted.realGuards.assertPublicUrl);
+    let onPause: (event: { request: { url: string }; requestId: string }) => Promise<void>;
+    const send = vi.fn<(method: string, params?: unknown) => Promise<unknown>>(async (method) => {
+      if (method === "Target.getTargetInfo") return { targetInfo: { targetId: "target-1" } };
+      return undefined;
+    });
+    const guard = {
+      send,
+      on: vi.fn((_event, listener: typeof onPause) => { onPause = listener; }),
+    };
+    const connection = {
+      contexts: () => [{ pages: () => [{}], newCDPSession: async () => guard }],
+      close: vi.fn(async () => {}),
+    };
+    const attach = vi.spyOn(chromium, "connectOverCDP").mockResolvedValue(connection as never);
+    const goto = vi.fn(async () => {
+      expect(send).toHaveBeenCalledWith("Fetch.enable", { patterns: [{ resourceType: "Document", requestStage: "Request" }] });
+      await onPause({ request: { url: start }, requestId: "initial" });
+      await onPause({ request: { url: publicHop }, requestId: "public-redirect" });
+      await onPause({ request: { url: blocked }, requestId: "blocked-redirect" });
+      throw new Error("navigation interrupted");
+    });
+    const page = { pageId: "target-1", rpcClient: { browserWebSocketDebuggerUrl: "wss://browser.example" }, setViewportSize: vi.fn(), goto };
+    const browser = { context: { activePage: async () => page, addInitScript: vi.fn() }, close: vi.fn(async () => {}) };
+    vi.mocked(browserbase.launch).mockResolvedValueOnce(browser as never);
+    vi.mocked(Stagehand.create).mockResolvedValueOnce({ close: vi.fn(async () => {}) } as never);
+    const runner = new StagehandRunner({ env: "browserbase", browserbaseApiKey: "bb", evidenceDir: "/tmp/x", politenessHandledByCaller: true });
+    try {
+      await expect(runner.openPage(start, VIEWPORTS.desktop, {
+        patches: patched ? [{ op: "insertNotice", selector: "body", value: "Patch" }] : undefined,
+      })).rejects.toThrow("navigation interrupted");
+      expect(attach).toHaveBeenCalledWith("wss://browser.example", { noDefaults: true });
+      expect(send.mock.calls.filter(([method]) => method === "Fetch.continueRequest")).toEqual([
+        ["Fetch.continueRequest", { requestId: "initial" }],
+        ["Fetch.continueRequest", { requestId: "public-redirect" }],
+      ]);
+      expect(send).toHaveBeenCalledWith("Fetch.failRequest", { requestId: "blocked-redirect", errorReason: "BlockedByClient" });
+    } finally {
+      await runner.close();
+      attach.mockRestore();
+      vi.mocked(assertPublicUrl).mockImplementation(async (raw) => new URL(raw));
+    }
+    expect(connection.close).toHaveBeenCalledOnce();
+  });
+
   it("refuses a robots-disallowed URL before launching a session", async () => {
     mockedRobots.mockResolvedValue(false);
     const runner = new StagehandRunner({ env: "local", evidenceDir: "/tmp/x" });

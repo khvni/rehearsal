@@ -119,13 +119,13 @@ export interface BrowserRunner {
     viewport: Viewport,
     opts?: { patches?: DomPatch[]; shotName?: string; scope?: string },
   ): Promise<OpenPageResult>;
-  runTrajectory(args: TrajectoryArgs): Promise<BrowserRun>;
+  runTrajectory(args: TrajectoryArgs, signal?: AbortSignal): Promise<BrowserRun>;
   /**
    * Agent-driven trajectory: observe/act/extract loop instead of scripted locators.
    * Present only on backends with a configured model (e.g. Stagehand); the verify
    * stage falls back to `runTrajectory` when absent (AGENTS.md rule 4).
    */
-  runAgentTask?(args: AgentRunArgs): Promise<BrowserRun>;
+  runAgentTask?(args: AgentRunArgs, signal?: AbortSignal): Promise<BrowserRun>;
   /**
    * Drop sessions pooled across `openPage` calls (runners may reuse one session
    * for a whole crawl). Called by the orchestrator when a discover stage ends;
@@ -139,8 +139,9 @@ export interface BrowserRunner {
    * with a batched Jev scoring call until it reaches the goal or drops off.
    * Present only on backends that can run the loop (Function runner, Stagehand,
    * Playwright, fixture sites); simulate falls back to seeded sampling when absent.
+   * The hosted Function runner honors a caller's slice-wide abort signal.
    */
-  runPersonaJourney?(args: PersonaJourneyArgs): Promise<AgentJourney>;
+  runPersonaJourney?(args: PersonaJourneyArgs, signal?: AbortSignal): Promise<AgentJourney>;
   /**
    * Fetch `url` once for a whole swarm; runPersonaSwarm passes the result back
    * as PersonaJourneyArgs.landing so every agent replays it instead of
