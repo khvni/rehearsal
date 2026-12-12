@@ -55,25 +55,22 @@ export class BrowserbaseFunctionRunner implements BrowserRunner {
     return out;
   }
 
-  async runTrajectory(args: TrajectoryArgs): Promise<BrowserRun> {
-    await assertPublicUrl(args.url);
-    const out = (await this.call({ op: "runTrajectory", args: { ...args } })) as { run: BrowserRun; shots?: { name: string; png: string }[] };
+  async runTrajectory(args: TrajectoryArgs, signal?: AbortSignal): Promise<BrowserRun> {
+    const out = (await this.callWithBudget({ op: "runTrajectory", args: { ...args } }, signal)) as { run: BrowserRun; shots?: { name: string; png: string }[] };
     out.run.screenshotPaths = (out.shots ?? []).flatMap((s) => [this.saveShot(s.name, s.png)]);
     return out.run;
   }
 
-  async runAgentTask(args: AgentRunArgs): Promise<BrowserRun> {
-    await assertPublicUrl(args.url);
-    const out = (await this.call({ op: "runAgentTask", args: { ...args } })) as { run: BrowserRun; shots?: { name: string; png: string }[] };
+  async runAgentTask(args: AgentRunArgs, signal?: AbortSignal): Promise<BrowserRun> {
+    const out = (await this.callWithBudget({ op: "runAgentTask", args: { ...args } }, signal)) as { run: BrowserRun; shots?: { name: string; png: string }[] };
     out.run.screenshotPaths = (out.shots ?? []).flatMap((s) => [this.saveShot(s.name, s.png)]);
     return out.run;
   }
 
   async runPersonaJourney(args: PersonaJourneyArgs, signal?: AbortSignal): Promise<AgentJourney> {
-    signal?.throwIfAborted();
     // The Jev client cannot cross the wire (JSON drops its methods); the Function selects its own from its secrets.
     const params: BrowserFunctionParams = { op: "runPersonaJourney", args: omit(args, ["jev"]) };
-    const out = (await this.callPersonaJourney(params, signal)) as {
+    const out = (await this.callWithBudget(params, signal)) as {
       journey: AgentJourney;
       shots?: { name: string; png: string }[];
     };
@@ -85,9 +82,10 @@ export class BrowserbaseFunctionRunner implements BrowserRunner {
     return journey;
   }
 
-  private async callPersonaJourney(params: BrowserFunctionParams, signal?: AbortSignal): Promise<unknown> {
+  private async callWithBudget(params: BrowserFunctionParams, signal?: AbortSignal): Promise<unknown> {
     if (!signal) return this.call(params);
-    // DNS and the shared robots cache cannot be cancelled per journey.
+    signal.throwIfAborted();
+    // DNS and the shared robots cache cannot be cancelled per operation.
     let abort!: () => void;
     const cancelled = new Promise<never>((_, reject) => {
       abort = () => reject(signal.reason);

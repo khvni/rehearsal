@@ -119,13 +119,13 @@ export interface BrowserRunner {
     viewport: Viewport,
     opts?: { patches?: DomPatch[]; shotName?: string; scope?: string },
   ): Promise<OpenPageResult>;
-  runTrajectory(args: TrajectoryArgs): Promise<BrowserRun>;
+  runTrajectory(args: TrajectoryArgs, signal?: AbortSignal): Promise<BrowserRun>;
   /**
    * Agent-driven trajectory: observe/act/extract loop instead of scripted locators.
    * Present only on backends with a configured model (e.g. Stagehand); the verify
    * stage falls back to `runTrajectory` when absent (AGENTS.md rule 4).
    */
-  runAgentTask?(args: AgentRunArgs): Promise<BrowserRun>;
+  runAgentTask?(args: AgentRunArgs, signal?: AbortSignal): Promise<BrowserRun>;
   /**
    * Drop sessions pooled across `openPage` calls (runners may reuse one session
    * for a whole crawl). Called by the orchestrator when a discover stage ends;

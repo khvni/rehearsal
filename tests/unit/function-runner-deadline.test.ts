@@ -75,6 +75,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   delete process.env.REHEARSAL_ALLOW_PRIVATE;
   delete process.env.REHEARSAL_BROWSER;
 });
@@ -168,6 +169,49 @@ describe("simulate with persona journeys", () => {
     expect(replay).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { finished: 0, agent: true },
+    { finished: 1, agent: false },
+  ])("stops after $finished finished replays without restarting the batch", async ({ finished, agent }) => {
+    vi.stubEnv("REHEARSAL_VERIFY_AGENT", agent ? "1" : "0");
+    const { calls, fetchImpl } = stuckBackend({ hang: true });
+    const operations: string[] = [];
+    const runner = new BrowserbaseFunctionRunner({ apiKey: "bb", functionId: "fn_1", fetchImpl: async (input, init) => {
+      const { params: { op, args } } = JSON.parse(String(init?.body));
+      operations.push(op);
+      if (operations.length > finished) return fetchImpl(input, init);
+      const { runId, viewport } = args;
+      return Response.json({ status: "COMPLETED", results: { ok: true, value: { run: {
+        runId, viewport, success: true, steps: [], assertions: [], errors: [], screenshotPaths: [], durationMs: 0,
+      } } } });
+    } });
+    const { orch, store, id } = await setup(runner);
+    const exp = (await store.get(id))!;
+    exp.simulations = ["a", "b"].map((trajectoryId) => ({
+      trajectoryId, steps: [], outcome: "goal-reached", seed: 1, profile: "goal-directed", backtracks: 0,
+    }));
+    exp.runCheckpoint = { stage: "verify", attempt: 0, queued: true };
+    await store.save(exp);
+
+    vi.useFakeTimers();
+    vi.spyOn(AbortSignal, "timeout").mockImplementationOnce((ms) => {
+      const controller = new AbortController();
+      setTimeout(() => controller.abort(), ms);
+      return controller.signal;
+    });
+    const pending = orch.runStep(id, { deadlineMs: 3_000 });
+    await vi.advanceTimersByTimeAsync(1_000);
+    const done = await pending;
+
+    expect(done.runCheckpoint).toBeUndefined();
+    expect(done.browserTests).toHaveLength(finished);
+    expect(done.failures).toContainEqual(expect.objectContaining({ stage: "verify", code: "NAV_TIMEOUT" }));
+    expect(calls).toEqual({ invokes: 1, polls: 0 });
+    vi.useRealTimers();
+    await orch.analyze(id);
+    expect(operations).toEqual(Array.from({ length: finished + 1 }, () => agent ? "runAgentTask" : "runTrajectory"));
+  });
+
   it("keeps one finished journey when the slice expires and never starts journeys still queued for politeness", async () => {
     const { calls, fetchImpl } = stuckBackend({ hang: true });
     const runner = new BrowserbaseFunctionRunner({ apiKey: "bb", functionId: "fn_1", fetchImpl: async (input, init) => {
@@ -222,6 +266,32 @@ describe("simulate with persona journeys", () => {
       vi.mocked(politeDelay).mockReset().mockResolvedValue(undefined);
     }
   });
+
+  it.each([["landing", URL, true], ["another page", `${URL}about`, false], ["an unknown page", undefined, false]] as const)(
+    "compares an actionless baseline for a finding on %s only when it covers that page",
+    async (_page, url, compared) => {
+      const runner = new BrowserbaseFunctionRunner({ apiKey: "bb", functionId: "fn_1" });
+      const replay = vi.spyOn(runner, "runTrajectory").mockImplementation(async ({ runId, viewport }) => ({
+        runId, viewport, success: true, steps: [], assertions: [], errors: [], consoleErrorCount: 0, screenshotPaths: [], durationMs: 0,
+      }));
+      const { orch, store, id } = await setup(runner);
+      const exp = (await store.get(id))!;
+      const affectedStates = exp.graph!.states.filter((s) => s.url === url && s.viewport.name === "desktop").map((s) => s.stateId);
+      exp.browserTests = [await runner.runTrajectory({ url: URL, runId: "baseline", viewport: DESKTOP, assertions: [], actions: [] })];
+      replay.mockClear();
+      exp.findings = [{
+        findingId: "finding", title: "Unclear heading", severity: "medium", category: "clarity",
+        principle: "dont-make-users-think", evidenceType: "reproducible-concern", description: "The heading is unclear",
+        affectedStates, affectedActions: [], evidencePaths: [],
+        recommendation: "Clarify the heading", verificationStatus: "unverified",
+      }];
+      await store.save(exp);
+      const done = await orch.compare(id);
+      expect(replay).toHaveBeenCalledTimes(compared ? 1 : 0);
+      expect(done.comparisons).toHaveLength(compared ? 1 : 0);
+      expect(done.variants[0]?.status).toBe(compared ? "verified" : "proposed");
+    },
+  );
 });
 
 describe("BrowserbaseFunctionRunner deadline", () => {

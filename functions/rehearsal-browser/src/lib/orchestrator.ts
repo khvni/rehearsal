@@ -94,7 +94,7 @@ function stepBudgetMs(): number {
 
 // Five hosted starts take up to ~10s in politeDelay, with time left for Function work and persistence.
 const BROWSERBASE_SWARM_CAP = 5;
-const SIMULATE_SAVE_MARGIN_MS = 2_000;
+const HOSTED_SAVE_MARGIN_MS = 2_000;
 const SIMULATE_PREP_CALL_MS = 3_000;
 
 /** A run with no activity for this long is treated as stalled and can be resumed via `resume()` (or any poll). */
@@ -185,7 +185,7 @@ export class StageInProgressError extends Error {
 const BROWSER_SKIP_CODES: ReadonlySet<string> = new Set(["BROWSER_UNAVAILABLE", "PROVIDER_QUOTA"]);
 
 function browserSkipped(e: Experiment): boolean {
-  return e.failures.some((f) => f.stage === "verify" && BROWSER_SKIP_CODES.has(f.code));
+  return e.failures.some((f) => f.stage === "verify" && (BROWSER_SKIP_CODES.has(f.code) || f.code === "NAV_TIMEOUT"));
 }
 
 function isCrawlableLink(href: string | undefined, origin: string): boolean {
@@ -518,9 +518,9 @@ export class Orchestrator {
     const stageFns: Record<string, (deadline?: number, resume?: DiscoverCheckpoint, attempt?: number) => Promise<unknown>> = {
       discover: (d, r, a) => this.runDiscover(id, { deadline: d, now: opts?.now, resume: r, attempt: a }),
       simulate: (d) => this.runSimulate(id, { deadline: d, now: opts?.now }),
-      verify: () => this.runVerify(id),
+      verify: (d) => this.runVerify(id, { deadline: d, now: opts?.now }),
       analyze: (d, _r, a) => this.runAnalyze(id, { deadline: d, now: opts?.now, attempt: a }),
-      compare: () => this.runCompare(id),
+      compare: (d) => this.runCompare(id, { deadline: d, now: opts?.now }),
       spec: (d) => this.runSpec(id, { deadline: d, now: opts?.now }),
       rebuild: async (deadline) => {
         do {
@@ -565,7 +565,7 @@ export class Orchestrator {
       const carryDiscover = stage === "discover" && cp?.stage === "discover" ? cp.discover : undefined;
       const carryAnalyze = stage === "analyze" && cp?.stage === "analyze" ? cp.analyze : undefined;
       const carrySpecRegenerated = stage === "spec" && cp?.stage === "spec" ? cp.specRegenerated : undefined;
-      const saveMargin = stage === "verify" && this.runner.name === "browserbase-function" ? SIMULATE_SAVE_MARGIN_MS : 0;
+      const saveMargin = (stage === "verify" || stage === "compare") && this.runner.name === "browserbase-function" ? HOSTED_SAVE_MARGIN_MS : 0;
       if (deadline !== undefined && now() >= deadline - saveMargin) {
         await persist({ stage, attempt: cp?.stage === stage ? cp.attempt : 0, queued: queuedReq || undefined, discover: carryDiscover, analyze: carryAnalyze, specRegenerated: carrySpecRegenerated });
         await this.emit(id, "run", "info", `Step budget reached — run continues in the background (next: ${stage})`);
@@ -1314,7 +1314,7 @@ export class Orchestrator {
     }
     const deadline = opts?.deadline ?? now() + stepBudgetMs();
     const canDefer = opts?.deadline !== undefined;
-    const remaining = () => deadline - now() - SIMULATE_SAVE_MARGIN_MS;
+    const remaining = () => deadline - now() - HOSTED_SAVE_MARGIN_MS;
     const prepTimeout = () => hosted ? Math.max(1, Math.min(SIMULATE_PREP_CALL_MS, remaining())) : undefined;
     const defer = async () => {
       await this.emit(id, "simulate", "info", "Not enough slice time to start the Browserbase swarm — continuing on the next run step");
@@ -1424,8 +1424,15 @@ export class Orchestrator {
     });
   }
 
+  private hostedReplayBudget(opts?: { deadline?: number; now?: () => number }): AbortSignal | undefined {
+    if (this.runner.name !== "browserbase-function") return undefined;
+    const remaining = opts?.deadline === undefined ? stepBudgetMs() : opts.deadline - (opts.now ?? Date.now)();
+    const ms = remaining - HOSTED_SAVE_MARGIN_MS;
+    return ms > 0 ? AbortSignal.timeout(ms) : AbortSignal.abort();
+  }
+
   /** Stage 3 — execute selected trajectories in a real browser. */
-  private async runVerify(id: string): Promise<Experiment> {
+  private async runVerify(id: string, opts?: { deadline?: number; now?: () => number }): Promise<Experiment> {
     const exp = await this.mustGet(id);
     if (!exp.swarm && exp.simulations.length === 0) await this.runSimulate(id);
     const e = (await this.mustGet(id))!;
@@ -1477,6 +1484,7 @@ export class Orchestrator {
       // A re-run replaces verify's own baseline runs; compare's variant runs stay behind them.
       const runs: BrowserRun[] = [];
       const goalAlternatives = endpointGoalAssertions(e.graph, e.intents?.[0], e.endpoints);
+      const signal = this.hostedReplayBudget(opts);
       try {
         for (const selected of replayables) {
           const actions = selected.actions;
@@ -1484,6 +1492,7 @@ export class Orchestrator {
           const vps = e.configuration.viewports.slice(0, 1);
           if (selected === replayables[0] && e.configuration.viewports.includes("mobile") && !vps.includes("mobile")) vps.push("mobile");
           for (const vpName of vps) {
+            signal?.throwIfAborted();
             const runId = `run_${selected.id}_${vpName}`;
             await this.emit(id, "verify", "browser", `${runId}: replaying ${actions.length} steps on ${vpName}`);
             const args = {
@@ -1498,8 +1507,8 @@ export class Orchestrator {
             const useAgent =
               agentVerifyEnabled() && this.runner.supportsAgent === true && typeof this.runner.runAgentTask === "function";
             const run = useAgent
-              ? await this.runner.runAgentTask!({ ...args, goal: e.goal })
-              : await this.runner.runTrajectory(args);
+              ? await this.runner.runAgentTask!({ ...args, goal: e.goal }, signal)
+              : await this.runner.runTrajectory(args, signal);
             for (const s of run.steps.filter((s) => !s.ok)) {
               await this.emit(id, "verify", "assert", `"${s.label}" failed${s.error ? ` — ${s.error}` : ""}`);
             }
@@ -1511,15 +1520,21 @@ export class Orchestrator {
           }
         }
       } catch (err) {
-        const code = classifyError(err);
-        if (!BROWSER_SKIP_CODES.has(code)) throw err;
-        e.failures.push(toFailure(err, "verify"));
-        await this.emit(
-          id,
-          "verify",
-          "info",
-          `Browser replays skipped (${code}): ${this.runner.name} can't run here — findings come from the crawl and simulation`,
-        );
+        if (signal?.aborted) {
+          const message = "Browserbase replay budget reached — keeping finished replays";
+          e.failures.push(toFailure(new RehearsalError("NAV_TIMEOUT", message), "verify"));
+          await this.emit(id, "verify", "info", message);
+        } else {
+          const code = classifyError(err);
+          if (!BROWSER_SKIP_CODES.has(code)) throw err;
+          e.failures.push(toFailure(err, "verify"));
+          await this.emit(
+            id,
+            "verify",
+            "info",
+            `Browser replays skipped (${code}): ${this.runner.name} can't run here — findings come from the crawl and simulation`,
+          );
+        }
       }
       e.browserTests = [...runs, ...e.browserTests.filter((r) => r.variantId)];
       await this.update(e, "created");
@@ -1530,7 +1545,7 @@ export class Orchestrator {
   /** Stage 4 — rule + LLM findings. */
   private async runAnalyze(id: string, opts?: { deadline?: number; now?: () => number; attempt?: number }): Promise<Experiment | { complete: false }> {
     const e = await this.mustGet(id);
-    if (e.browserTests.length === 0 && !browserSkipped(e)) await this.runVerify(id);
+    if (e.browserTests.length === 0 && !browserSkipped(e)) await this.runVerify(id, opts);
     const exp = (await this.mustGet(id))!;
     await this.update(exp, "analyzing");
     return withTrace("analyze", { experimentId: id, targetUrl: exp.targetUrl }, async () => {
@@ -1601,9 +1616,9 @@ export class Orchestrator {
   }
 
   /** Stage 5 — propose + apply variant, re-verify, compare. */
-  private async runCompare(id: string): Promise<Experiment> {
+  private async runCompare(id: string, opts?: { deadline?: number; now?: () => number }): Promise<Experiment> {
     const e = await this.mustGet(id);
-    if (e.findings.length === 0) await this.runAnalyze(id);
+    if (e.findings.length === 0) await this.runAnalyze(id, opts);
     const exp = (await this.mustGet(id))!;
     await this.update(exp, "comparing");
     return withTrace("compare", { experimentId: id, targetUrl: exp.targetUrl }, async () => {
@@ -1625,8 +1640,17 @@ export class Orchestrator {
         await this.update(exp, "created");
         return exp;
       };
-      const baseline = exp.browserTests.find((r) => !r.variantId);
-      if (!baseline) return notReplayed("no baseline browser run to compare against");
+      const landing = normalizeSiteUrl(exp.targetUrl);
+      const states = new Map(exp.graph?.states.map((s) => [s.stateId, s]));
+      const baseline = exp.browserTests.find((r) => {
+        if (r.variantId) return false;
+        if (r.steps.length > 0) return true;
+        return finding.affectedActions.length === 0 && finding.affectedStates.length > 0 && finding.affectedStates.every((id) => {
+          const state = states.get(id);
+          return state && state.viewport.name === r.viewport.name && normalizeSiteUrl(state.url) === landing;
+        });
+      });
+      if (!baseline) return notReplayed("no baseline browser run that can replay the finding");
       await this.emit(id, "compare", "browser", `Applied variant ${variant.variantId}: ${variant.patches.length} patch(es)`);
 
       const actionById = new Map((exp.graph?.states ?? []).flatMap((st) => st.actions.map((a) => [a.actionId, a] as const)));
@@ -1636,6 +1660,7 @@ export class Orchestrator {
           return { actionId: s.actionId, label: s.label, href: a?.href, role: a?.role };
         });
       let run: BrowserRun;
+      const signal = this.hostedReplayBudget(opts);
       try {
         run = await this.runner.runTrajectory({
           url: exp.targetUrl,
@@ -1645,8 +1670,13 @@ export class Orchestrator {
           goalAlternatives: endpointGoalAssertions(exp.graph, exp.intents?.[0], exp.endpoints),
           runId: `run_variant_${variant.variantId}`,
           patches: variant.patches,
-        });
+        }, signal);
       } catch (err) {
+        if (signal?.aborted) {
+          const message = "Browserbase variant replay budget reached";
+          exp.failures.push(toFailure(new RehearsalError("NAV_TIMEOUT", message), "compare"));
+          return notReplayed(message);
+        }
         const code = classifyError(err);
         if (!BROWSER_SKIP_CODES.has(code)) throw err;
         exp.failures.push(toFailure(err, "compare"));
@@ -1698,7 +1728,7 @@ export class Orchestrator {
   /** Stage 6 — the deliverable: spec.md of all changes + rebuild plan. */
   private async runSpec(id: string, opts?: { deadline?: number; now?: () => number }): Promise<Experiment | { complete: false }> {
     const e = await this.mustGet(id);
-    if (e.comparisons.length === 0 && e.variants.length === 0) await this.runCompare(id);
+    if (e.comparisons.length === 0 && e.variants.length === 0) await this.runCompare(id, opts);
     const exp = (await this.mustGet(id))!;
     return withTrace("spec", { experimentId: id, targetUrl: exp.targetUrl }, async () => {
       // Spec + mockup are two model calls that can outlast one Workers slice: the
