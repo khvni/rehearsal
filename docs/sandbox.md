@@ -95,8 +95,9 @@ runner is `BrowserbaseFunctionRunner`: it `POST /v1/functions/{id}/invoke`s the 
 Function and polls `GET /v1/functions/invocations/{id}` until `COMPLETED`/`FAILED`
 (timeout 180 s, poll 2 s; invocation and poll requests share that deadline). On a remote
 timeout during discover, the timed-out page and remaining crawl use the plain probe fetcher
-without screenshots; the fallback survives checkpoint resume. Verify and compare still fail
-on the remote timeout. The Function attaches `StagehandRunner` to the invocation's
+without screenshots; the fallback survives checkpoint resume. Verify and compare stop waiting
+when the slice runs out, keeping any finished baseline replays. This does not cancel an
+invocation Browserbase has already started. The Function attaches `StagehandRunner` to the invocation's
 session via `browserbase.connect` and returns `{ok, value | error, sessionId}`.
 
 Publish/ops:
@@ -115,8 +116,9 @@ Publish/ops:
   to `UnavailableRunner`, which reports `BROWSER_UNAVAILABLE` per page.
 - Before deploying with `REHEARSAL_BROWSER=browserbase-function`, publish the function
   bundle with the document redirect guard and verify that `BROWSERBASE_FUNCTION_ID`
-  points to it. Worker deploys do not publish this bundle. Hosted discovery bypasses
-  service workers so the guard can check each document request before it is sent.
+  points to it. Worker deploys do not publish this bundle. Keep hosted discovery
+  out of production until browser egress is guarded without bypassing service
+  workers. The current document guard can miss content served by a service worker.
 
 Run errors are classified (`src/lib/errors.ts`) into `ErrorCode`s
 (`contracts/errors.ts`): BROWSER_UNAVAILABLE, BROWSER_REMOTE_FAILED, NAV_TIMEOUT,
