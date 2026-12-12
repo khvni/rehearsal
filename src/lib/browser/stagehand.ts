@@ -1,6 +1,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { Locator, ModelConfig, Page, Stagehand, StagehandBrowser } from "@browserbasehq/stagehand";
+import type { Browser } from "playwright";
 import type {
   AgentDriver,
   AgentJourney,
@@ -114,6 +115,41 @@ async function assertLanded(page: Page, target: URL): Promise<void> {
   await assertPublicUrl(finalUrl);
 }
 
+async function guardCaptureNavigation(browser: StagehandBrowser, page: Page): Promise<Browser> {
+  // Stagehand's page API does not expose interception. Its RPC client also
+  // carries the CDP endpoint for hosted sessions, where browser.cdpUrl is unset.
+  const client = page.rpcClient;
+  const endpoint = browser.cdpUrl ?? ("browserWebSocketDebuggerUrl" in client ? client.browserWebSocketDebuggerUrl : undefined);
+  if (typeof endpoint !== "string" || !endpoint) throw new Error("Stagehand capture has no CDP endpoint for navigation guards");
+  const { chromium } = await import("playwright");
+  const connection = await chromium.connectOverCDP(endpoint, { noDefaults: true });
+  try {
+    for (const context of connection.contexts()) {
+      for (const candidate of context.pages()) {
+        const session = await context.newCDPSession(candidate);
+        const { targetInfo } = await session.send("Target.getTargetInfo");
+        if (targetInfo.targetId !== page.pageId) {
+          await session.detach();
+          continue;
+        }
+        await session.send("Network.setBypassServiceWorker", { bypass: true });
+        session.on("Fetch.requestPaused", async ({ request, requestId }) => {
+          const allowed = await assertPublicUrl(request.url).then(() => true, () => false);
+          if (allowed) await session.send("Fetch.continueRequest", { requestId }).catch(() => undefined);
+          else await session.send("Fetch.failRequest", { requestId, errorReason: "BlockedByClient" }).catch(() => undefined);
+        });
+        // CDP pauses each redirect as a new request, unlike Playwright routes.
+        await session.send("Fetch.enable", { patterns: [{ resourceType: "Document", requestStage: "Request" }] });
+        return connection;
+      }
+    }
+    throw new Error("Stagehand capture page was not found on its CDP connection");
+  } catch (err) {
+    await connection.close().catch(() => undefined);
+    throw err;
+  }
+}
+
 /** After a step navigates, drop a non-public page before screenshots or assertions can read it. */
 async function leaveIfNotPublic(page: Page): Promise<void> {
   try {
@@ -150,7 +186,7 @@ export class StagehandRunner implements BrowserRunner {
    * concurrent runs on one runner from sharing pages or closing each other. */
   private captures = new Map<
     string,
-    { scope?: string; session: Promise<{ browser: StagehandBrowser; sh: Stagehand; page: Page }> }
+    { scope?: string; session: Promise<{ browser: StagehandBrowser; sh: Stagehand; page: Page; guard: Browser }> }
   >();
 
   constructor(private opts: StagehandRunnerOptions) {
@@ -180,6 +216,7 @@ export class StagehandRunner implements BrowserRunner {
     viewport: Viewport,
     patches: DomPatch[] | undefined,
     fn: (sh: Stagehand, page: Page) => Promise<T>,
+    guardNavigation = false,
   ): Promise<T> {
     const { Stagehand, browserbase, localBrowser } = await import("@browserbasehq/stagehand");
     const vp = { width: viewport.width, height: viewport.height };
@@ -206,22 +243,25 @@ export class StagehandRunner implements BrowserRunner {
             ...(this.opts.executablePath ? { executablePath: this.opts.executablePath } : {}),
           });
     let sh: Stagehand | undefined;
+    let guard: Browser | undefined;
     try {
       sh = await Stagehand.create({ browser, selfHeal: true, ...(this.opts.model ? { model: this.opts.model } : {}) });
       if (patches && patches.length > 0) await browser.context.addInitScript(compilePatches(patches));
       const page = (await browser.context.activePage()) ?? (await browser.context.newPage());
       await page.setViewportSize(vp.width, vp.height);
+      if (guardNavigation) guard = await guardCaptureNavigation(browser, page);
       return await fn(sh, page);
     } finally {
       await sh?.close().catch(() => undefined);
       await browser.close().catch(() => undefined);
+      await guard?.close().catch(() => undefined);
     }
   }
 
   /** The launch half of `withSession`, kept alive so a crawl reuses one session per viewport. */
   private async captureSession(
     viewport: Viewport,
-  ): Promise<{ browser: StagehandBrowser; sh: Stagehand; page: Page }> {
+  ): Promise<{ browser: StagehandBrowser; sh: Stagehand; page: Page; guard: Browser }> {
     const { Stagehand, browserbase, localBrowser } = await import("@browserbasehq/stagehand");
     const vp = { width: viewport.width, height: viewport.height };
     const browser: StagehandBrowser =
@@ -238,14 +278,19 @@ export class StagehandRunner implements BrowserRunner {
             ...(this.opts.executablePath ? { executablePath: this.opts.executablePath } : {}),
           });
     // Anything after launch failing must not leak the paid session.
+    let sh: Stagehand | undefined;
+    let guard: Browser | undefined;
     try {
-      const sh = await Stagehand.create({ browser, selfHeal: true, ...(this.opts.model ? { model: this.opts.model } : {}) });
+      sh = await Stagehand.create({ browser, selfHeal: true, ...(this.opts.model ? { model: this.opts.model } : {}) });
       const page = (await browser.context.activePage()) ?? (await browser.context.newPage());
       await page.setViewportSize(vp.width, vp.height);
+      guard = await guardCaptureNavigation(browser, page);
       logEvent({ stage: "discover", kind: "browser-session", data: { runner: this.name, viewport: `${vp.width}x${vp.height}`, pooled: true } });
-      return { browser, sh, page };
+      return { browser, sh, page, guard };
     } catch (e) {
+      await sh?.close().catch(() => undefined);
       await browser.close().catch(() => undefined);
+      await guard?.close().catch(() => undefined);
       throw e;
     }
   }
@@ -273,6 +318,7 @@ export class StagehandRunner implements BrowserRunner {
       const session = await e.session.catch(() => undefined);
       await session?.sh.close().catch(() => undefined);
       await session?.browser.close().catch(() => undefined);
+      await session?.guard.close().catch(() => undefined);
     }
   }
 
@@ -308,7 +354,7 @@ export class StagehandRunner implements BrowserRunner {
         const html = await page.evaluate<string>("document.documentElement.outerHTML");
         const brand = await captureBrand(page).catch(() => undefined);
         return { html, screenshotPath: screenshotPath ?? undefined, metrics, brand };
-      });
+      }, true);
     }
     const page = await this.capturePage(viewport, opts?.scope);
     await page.goto(url, { waitUntil: "domcontentloaded", timeout: NAV_TIMEOUT_MS });

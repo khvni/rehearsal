@@ -116,13 +116,14 @@ export async function runPersonaSwarm(args: {
   // agent (politeDelay on a public host costs ~2s per journey otherwise). A
   // failed capture falls back to per-agent fetches, keeping today's failure
   // shape — e.g. a robots-blocked start still lands every agent as dropped-off.
-  const landing = runner.captureLandingPage ? await runner.captureLandingPage(url).catch(() => undefined) : undefined;
+  const landing = !args.signal?.aborted && runner.captureLandingPage
+    ? await runner.captureLandingPage(url).catch(() => undefined)
+    : undefined;
 
   const weights = personaWeights(args.endpoints, args.intents);
   const kinds = Object.keys(weights) as PersonaKind[];
   const total = kinds.reduce((a, k) => a + weights[k], 0);
   const rng = mulberry32(config.seed);
-  const personaMix: Record<string, number> = {};
   const personas: PersonaKind[] = [];
   for (let i = 0; i < config.maxAgents; i++) {
     let pick = rng() * total;
@@ -135,29 +136,28 @@ export async function runPersonaSwarm(args: {
       }
     }
     personas.push(kind);
-    personaMix[kind] = (personaMix[kind] ?? 0) + 1;
   }
 
-  const journeys: AgentJourney[] = new Array(config.maxAgents);
+  const outcomes: (AgentJourney | undefined)[] = [];
   let cursor = 0;
   const workers = Array.from(
     { length: Math.min(config.maxConcurrentAgents, config.maxAgents) },
     async () => {
-      for (;;) {
+      while (!args.signal?.aborted) {
         const i = cursor;
         cursor += 1;
         if (i >= config.maxAgents) return;
         const agentId = `agent-${String(i).padStart(4, "0")}`;
         const seed = config.seed * 100003 + i;
         try {
-          args.signal?.throwIfAborted();
-          journeys[i] = await run.call(
+          outcomes[i] = await run.call(
             runner,
             { agentId, url, viewport, persona: personas[i], goal, assertions, seed, maxSteps: config.maxStepsPerAgent, jev, landing },
             args.signal,
           );
-        } catch {
-          journeys[i] = {
+        } catch (err) {
+          if (args.signal?.aborted && err === args.signal.reason) return;
+          outcomes[i] = {
             agentId,
             persona: personas[i],
             seed,
@@ -176,11 +176,14 @@ export async function runPersonaSwarm(args: {
     },
   );
   await Promise.all(workers);
+  const journeys = outcomes.filter((journey) => journey !== undefined);
+  const personaMix: Record<string, number> = {};
+  for (const { persona } of journeys) personaMix[persona] = (personaMix[persona] ?? 0) + 1;
 
   return {
     seed: config.seed,
     viewport: viewport.name,
-    agents: config.maxAgents,
+    agents: journeys.length,
     personaMix,
     journeys,
     ...summarize(journeys),
@@ -189,11 +192,12 @@ export async function runPersonaSwarm(args: {
 
 /**
  * Pick verify candidates: interleave the most-dropped journeys (drop-off is
- * the interesting evidence) with the most-travelled, always keeping ≥1
- * goal-reached journey when one exists.
+ * the interesting evidence) with the most-travelled, keeping a goal-reached
+ * journey when one is eligible.
  */
-export function selectJourneys(swarm: PersonaSwarm, n: number): AgentJourney[] {
-  const byId = new Map(swarm.journeys.map((j) => [j.agentId, j]));
+export function selectJourneys(swarm: PersonaSwarm, n: number, eligible?: (journey: AgentJourney) => boolean): AgentJourney[] {
+  const candidates = eligible ? swarm.journeys.filter(eligible) : swarm.journeys;
+  const byId = new Map(candidates.map((j) => [j.agentId, j]));
   const picked: AgentJourney[] = [];
   const seen = new Set<string>();
   const queues = [swarm.mostDropped, swarm.mostTravelled];
@@ -201,7 +205,7 @@ export function selectJourneys(swarm: PersonaSwarm, n: number): AgentJourney[] {
   while (picked.length < n) {
     let advanced = false;
     for (let q = 0; q < queues.length && picked.length < n; q++) {
-      while (idx[q] < queues[q].length && seen.has(queues[q][idx[q]])) idx[q] += 1;
+      while (idx[q] < queues[q].length && (seen.has(queues[q][idx[q]]) || !byId.has(queues[q][idx[q]]))) idx[q] += 1;
       if (idx[q] < queues[q].length) {
         const id = queues[q][idx[q]];
         idx[q] += 1;
@@ -216,14 +220,14 @@ export function selectJourneys(swarm: PersonaSwarm, n: number): AgentJourney[] {
     if (!advanced) break;
   }
   // The queues cap at TOP_JOURNEYS; fill any remaining slots with unselected journeys.
-  for (const j of swarm.journeys) {
+  for (const j of candidates) {
     if (picked.length >= n) break;
     if (seen.has(j.agentId)) continue;
     picked.push(j);
     seen.add(j.agentId);
   }
   if (!picked.some((j) => j.outcome === "goal-reached")) {
-    const success = swarm.journeys.find((j) => j.outcome === "goal-reached");
+    const success = candidates.find((j) => j.outcome === "goal-reached");
     if (success) {
       if (picked.length >= n && picked.length > 0) picked[picked.length - 1] = success;
       else picked.push(success);

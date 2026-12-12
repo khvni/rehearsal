@@ -1304,16 +1304,22 @@ export class Orchestrator {
   }
 
   /** Stage 2 — score actions with Jev, run seeded simulation, verify top paths. */
-  private async runSimulate(id: string, opts?: { deadline?: number; now?: () => number }): Promise<Experiment> {
+  private async runSimulate(id: string, opts?: { deadline?: number; now?: () => number }): Promise<Experiment | { complete: false }> {
     const now = opts?.now ?? Date.now;
     const hosted = this.runner.name === "browserbase-function" && typeof this.runner.runPersonaJourney === "function";
-    const deadline = opts?.deadline ?? now() + stepBudgetMs();
-    const remaining = () => deadline - now() - SIMULATE_SAVE_MARGIN_MS;
-    const prepTimeout = () => hosted ? Math.max(1, Math.min(SIMULATE_PREP_CALL_MS, remaining())) : undefined;
     const experiment = await this.mustGet(id);
     if (!experiment.graph || experiment.graph.states.length === 0) {
       await this.runDiscover(id);
     }
+    const deadline = opts?.deadline ?? now() + stepBudgetMs();
+    const canDefer = opts?.deadline !== undefined;
+    const remaining = () => deadline - now() - SIMULATE_SAVE_MARGIN_MS;
+    const prepTimeout = () => hosted ? Math.max(1, Math.min(SIMULATE_PREP_CALL_MS, remaining())) : undefined;
+    const defer = async () => {
+      await this.emit(id, "simulate", "info", "Not enough slice time to start the Browserbase swarm — continuing on the next run step");
+      return { complete: false } as const;
+    };
+    if (hosted && canDefer && remaining() <= 0) return defer();
     const exp = (await this.mustGet(id))!;
     await this.update(exp, "simulating");
     return withTrace("simulate", { experimentId: id, targetUrl: exp.targetUrl }, async () => {
@@ -1339,7 +1345,8 @@ export class Orchestrator {
           `Swarming ${maxAgents} persona agents over ${exp.targetUrl} (≤${config.maxStepsPerAgent} steps each, ${maxConcurrentAgents} concurrent)${hosted && maxAgents < config.maxAgents ? ` — Browserbase cap (requested ${config.maxAgents})` : ""}`,
         );
         const ms = remaining();
-        const signal = hosted ? (ms > 0 ? AbortSignal.timeout(ms) : AbortSignal.abort()) : undefined;
+        if (hosted && canDefer && ms <= 0) return defer();
+        const signal = hosted ? AbortSignal.timeout(Math.max(0, ms)) : undefined;
         exp.swarm = await runPersonaSwarm({
           runner: this.runner,
           url: exp.targetUrl,
@@ -1411,7 +1418,7 @@ export class Orchestrator {
   /** Stage 3 — execute selected trajectories in a real browser. */
   private async runVerify(id: string): Promise<Experiment> {
     const exp = await this.mustGet(id);
-    if (exp.simulations.length === 0) await this.runSimulate(id);
+    if (!exp.swarm && exp.simulations.length === 0) await this.runSimulate(id);
     const e = (await this.mustGet(id))!;
     await this.update(e, "verifying");
     return withTrace("verify", { experimentId: id, targetUrl: e.targetUrl }, async () => {
@@ -1431,8 +1438,8 @@ export class Orchestrator {
       );
       // Emergent journeys replay their recorded actions; sampled trajectories resolve actionIds via the graph.
       const replayables: Replayable[] =
-        e.swarm && e.swarm.journeys.length > 0
-          ? selectJourneys(e.swarm, e.configuration.verifyCount).map((j) => ({
+        e.swarm
+          ? selectJourneys(e.swarm, e.configuration.verifyCount, (j) => j.steps.some((s) => s.action)).map((j) => ({
               id: j.agentId,
               actions: j.steps.flatMap((s) => {
                 if (!s.action) return [];

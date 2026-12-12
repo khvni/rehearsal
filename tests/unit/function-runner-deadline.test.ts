@@ -127,9 +127,33 @@ describe("simulate with persona journeys", () => {
     expect((await orch.simulate(id)).swarm?.journeys).toHaveLength(8);
   });
 
-  it("finishes before the slice deadline and never starts a journey still queued for politeness", async () => {
-    const { calls, fetchImpl } = stuckBackend({ hang: true });
+  it("defers simulation to a fresh slice if only the save margin remains", async () => {
+    const { calls, fetchImpl } = stuckBackend();
     const runner = new BrowserbaseFunctionRunner({ apiKey: "bb", functionId: "fn_1", fetchImpl });
+    const { orch, store, id, feed } = await setup(runner);
+    const exp = (await store.get(id))!;
+    exp.runCheckpoint = { stage: "simulate", attempt: 0, queued: true };
+    await store.save(exp);
+    const deferred = await orch.runStep(id, { deadlineMs: 1_000, now: () => 0 });
+    expect(deferred.runCheckpoint).toMatchObject({ stage: "simulate", queued: true });
+    expect(deferred.swarm).toBeUndefined();
+    expect(calls.invokes).toBe(0);
+    expect(feed.some((e) => e.message.includes("continuing on the next run step"))).toBe(true);
+  });
+
+  it("keeps one finished journey when the slice expires and never starts journeys still queued for politeness", async () => {
+    const { calls, fetchImpl } = stuckBackend({ hang: true });
+    const runner = new BrowserbaseFunctionRunner({ apiKey: "bb", functionId: "fn_1", fetchImpl: async (input, init) => {
+      const { params: { args } } = JSON.parse(String(init?.body));
+      if (args.agentId !== "agent-0000") return fetchImpl(input, init);
+      return Response.json({
+        status: "COMPLETED",
+        results: { ok: true, value: { journey: {
+          agentId: args.agentId, persona: args.persona, seed: args.seed, steps: [], outcome: "goal-reached", backtracks: 0,
+        } } },
+      });
+    } });
+    const replay = vi.spyOn(runner, "runTrajectory");
     const { orch, store, id, feed } = await setup(runner);
     const exp = (await store.get(id))!;
     exp.runCheckpoint = { stage: "simulate", attempt: 0, queued: true };
@@ -144,7 +168,7 @@ describe("simulate with persona journeys", () => {
     });
     let releaseQueued!: () => void;
     const queued = new Promise<void>((resolve) => { releaseQueued = resolve; });
-    vi.mocked(politeDelay).mockImplementationOnce(async () => {}).mockImplementation(() => queued);
+    vi.mocked(politeDelay).mockResolvedValueOnce(undefined).mockResolvedValueOnce(undefined).mockImplementation(() => queued);
     try {
       const pending = orch.runStep(id, { deadlineMs: 3_000 });
       await vi.advanceTimersByTimeAsync(0);
@@ -153,11 +177,14 @@ describe("simulate with persona journeys", () => {
       const done = await pending;
       expect(timeout).toHaveBeenNthCalledWith(1, 1_000);
       expect(done.runCheckpoint).toBeUndefined();
-      expect(done.swarm?.dropOffDistribution).toEqual({ error: 5 });
+      expect(done.swarm).toMatchObject({ agents: 1, journeys: [{ agentId: "agent-0000" }], dropOffDistribution: {} });
+      expect(done.simulations.map((t) => t.trajectoryId)).toEqual(["agent-0000"]);
       expect(feed.some((e) => e.message.includes("swarm reached the slice deadline"))).toBe(true);
       releaseQueued();
       await vi.advanceTimersByTimeAsync(10_000);
       expect(calls).toEqual({ invokes: 1, polls: 0 });
+      expect((await orch.verify(id)).browserTests).toEqual([]);
+      expect(replay).not.toHaveBeenCalled();
     } finally {
       vi.mocked(politeDelay).mockReset().mockResolvedValue(undefined);
     }

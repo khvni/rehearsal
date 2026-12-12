@@ -177,6 +177,22 @@ describe("personaJourneyLoop", () => {
 });
 
 describe("runPersonaSwarm", () => {
+  it("does no browser work and records no outcomes when already aborted", async () => {
+    const runner = mockRunner();
+    let landingCaptures = 0;
+    runner.captureLandingPage = async () => {
+      landingCaptures++;
+      throw new Error("not expected");
+    };
+    const swarm = await runPersonaSwarm({
+      url: BASE, goal: "find the conference schedule", assertions: SCHEDULE,
+      config: CONFIG, viewport: VIEWPORTS.desktop, runner, signal: AbortSignal.abort(),
+    });
+    expect(runner.stats.calls).toBe(0);
+    expect(landingCaptures).toBe(0);
+    expect(swarm).toMatchObject({ agents: 0, journeys: [], personaMix: {}, dropOffDistribution: {} });
+  });
+
   it("is deterministic: same seed → identical journeys", async () => {
     const args = {
       url: BASE,
