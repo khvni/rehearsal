@@ -565,7 +565,8 @@ export class Orchestrator {
       const carryDiscover = stage === "discover" && cp?.stage === "discover" ? cp.discover : undefined;
       const carryAnalyze = stage === "analyze" && cp?.stage === "analyze" ? cp.analyze : undefined;
       const carrySpecRegenerated = stage === "spec" && cp?.stage === "spec" ? cp.specRegenerated : undefined;
-      if (deadline !== undefined && now() >= deadline) {
+      const saveMargin = stage === "verify" && this.runner.name === "browserbase-function" ? SIMULATE_SAVE_MARGIN_MS : 0;
+      if (deadline !== undefined && now() >= deadline - saveMargin) {
         await persist({ stage, attempt: cp?.stage === stage ? cp.attempt : 0, queued: queuedReq || undefined, discover: carryDiscover, analyze: carryAnalyze, specRegenerated: carrySpecRegenerated });
         await this.emit(id, "run", "info", `Step budget reached — run continues in the background (next: ${stage})`);
         return { suspended: true };
@@ -1333,6 +1334,15 @@ export class Orchestrator {
       await this.emit(id, "simulate", "info", `Compiled ${exp.assertions.length} assertions for the goal`);
       if (!exp.endpoints) await this.mapIntents(exp, prepTimeout());
       const goalAssertions = [...exp.assertions, ...endpointGoalAssertions(exp.graph, exp.intents?.[0], exp.endpoints)];
+      const sample = (weights: SimWeights) => simulateTrajectories({
+        graph,
+        startStateId: start.stateId,
+        weights,
+        assertions: goalAssertions,
+        seed: config.seed,
+        count: config.trajectories,
+        maxDepth: config.maxDepth,
+      });
 
       if (typeof this.runner.runPersonaJourney === "function") {
         // Emergent journeys: bounded persona swarm navigating the real site.
@@ -1360,6 +1370,13 @@ export class Orchestrator {
           signal,
         });
         if (signal?.aborted) {
+          if (exp.swarm.journeys.length === 0) {
+            exp.swarm = undefined;
+            exp.simulations = sample({ byState: new Map(), ambiguity: new Map() });
+            await this.emit(id, "simulate", "info", "No Browserbase journeys finished before the slice deadline — using seeded graph simulation");
+            await this.update(exp, "created");
+            return exp;
+          }
           await this.emit(id, "simulate", "info", "Browserbase swarm reached the slice deadline — stopped waiting for unfinished journeys");
         }
         exp.simulations = journeysToTrajectories(exp.swarm, graph);
@@ -1398,15 +1415,7 @@ export class Orchestrator {
           `Scored actions across ${weights.byState.size} states — ${scoreCache.size} model calls (${weights.byState.size - scoreCache.size} deduped)`,
         );
 
-        exp.simulations = simulateTrajectories({
-          graph,
-          startStateId: start.stateId,
-          weights,
-          assertions: goalAssertions,
-          seed: config.seed,
-          count: config.trajectories,
-          maxDepth: config.maxDepth,
-        });
+        exp.simulations = sample(weights);
         const reached = exp.simulations.filter((t) => t.outcome === "goal-reached").length;
         await this.emit(id, "simulate", "info", `Simulated ${exp.simulations.length} journeys — ${reached} reached the goal`);
       }
@@ -1439,7 +1448,7 @@ export class Orchestrator {
       // Emergent journeys replay their recorded actions; sampled trajectories resolve actionIds via the graph.
       const replayables: Replayable[] =
         e.swarm
-          ? selectJourneys(e.swarm, e.configuration.verifyCount, (j) => j.steps.some((s) => s.action)).map((j) => ({
+          ? selectJourneys(e.swarm, e.configuration.verifyCount, (j) => j.outcome === "goal-reached" || j.steps.some((s) => s.action)).map((j) => ({
               id: j.agentId,
               actions: j.steps.flatMap((s) => {
                 if (!s.action) return [];

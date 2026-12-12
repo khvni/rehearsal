@@ -141,6 +141,33 @@ describe("simulate with persona journeys", () => {
     expect(feed.some((e) => e.message.includes("continuing on the next run step"))).toBe(true);
   });
 
+  it("uses graph simulations and defers verification when no hosted journey finishes", async () => {
+    const { calls, fetchImpl } = stuckBackend({ hang: true });
+    const runner = new BrowserbaseFunctionRunner({ apiKey: "bb", functionId: "fn_1", fetchImpl });
+    const replay = vi.spyOn(runner, "runTrajectory");
+    const { orch, store, id, feed } = await setup(runner);
+    const exp = (await store.get(id))!;
+    exp.runCheckpoint = { stage: "simulate", attempt: 0 };
+    await store.save(exp);
+
+    vi.useFakeTimers();
+    vi.spyOn(AbortSignal, "timeout").mockImplementationOnce((ms) => {
+      const controller = new AbortController();
+      setTimeout(() => controller.abort(), ms);
+      return controller.signal;
+    });
+    const pending = orch.runStep(id, { deadlineMs: 3_000 });
+    await vi.advanceTimersByTimeAsync(1_000);
+    const done = await pending;
+
+    expect(calls.invokes).toBeGreaterThan(0);
+    expect(done.swarm).toBeUndefined();
+    expect(done.simulations).toHaveLength(done.configuration.trajectories);
+    expect(feed.some((e) => e.message.includes("using seeded graph simulation"))).toBe(true);
+    expect(done.runCheckpoint).toMatchObject({ stage: "verify", attempt: 0 });
+    expect(replay).not.toHaveBeenCalled();
+  });
+
   it("keeps one finished journey when the slice expires and never starts journeys still queued for politeness", async () => {
     const { calls, fetchImpl } = stuckBackend({ hang: true });
     const runner = new BrowserbaseFunctionRunner({ apiKey: "bb", functionId: "fn_1", fetchImpl: async (input, init) => {
@@ -153,7 +180,9 @@ describe("simulate with persona journeys", () => {
         } } },
       });
     } });
-    const replay = vi.spyOn(runner, "runTrajectory");
+    const replay = vi.spyOn(runner, "runTrajectory").mockImplementation(async ({ runId, viewport }) => ({
+      runId, viewport, success: true, steps: [], assertions: [], errors: [], consoleErrorCount: 0, screenshotPaths: [], durationMs: 0,
+    }));
     const { orch, store, id, feed } = await setup(runner);
     const exp = (await store.get(id))!;
     exp.runCheckpoint = { stage: "simulate", attempt: 0, queued: true };
@@ -183,8 +212,12 @@ describe("simulate with persona journeys", () => {
       releaseQueued();
       await vi.advanceTimersByTimeAsync(10_000);
       expect(calls).toEqual({ invokes: 1, polls: 0 });
-      expect((await orch.verify(id)).browserTests).toEqual([]);
-      expect(replay).not.toHaveBeenCalled();
+      const verified = await orch.verify(id);
+      expect(verified.browserTests.map(({ runId, success }) => [runId, success])).toEqual([
+        ["run_agent-0000_desktop", true],
+        ["run_agent-0000_mobile", true],
+      ]);
+      expect(replay.mock.calls.map(([args]) => args.actions)).toEqual([[], []]);
     } finally {
       vi.mocked(politeDelay).mockReset().mockResolvedValue(undefined);
     }

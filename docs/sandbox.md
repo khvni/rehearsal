@@ -113,6 +113,10 @@ Publish/ops:
 - Worker env: `BROWSERBASE_API_KEY` + `BROWSERBASE_PROJECT_ID` secrets,
   `BROWSERBASE_FUNCTION_ID` var (`wrangler.jsonc`). Without the id the Worker falls back
   to `UnavailableRunner`, which reports `BROWSER_UNAVAILABLE` per page.
+- Before deploying with `REHEARSAL_BROWSER=browserbase-function`, publish the function
+  bundle with the document redirect guard and verify that `BROWSERBASE_FUNCTION_ID`
+  points to it. Worker deploys do not publish this bundle. Hosted discovery bypasses
+  service workers so the guard can check each document request before it is sent.
 
 Run errors are classified (`src/lib/errors.ts`) into `ErrorCode`s
 (`contracts/errors.ts`): BROWSER_UNAVAILABLE, BROWSER_REMOTE_FAILED, NAV_TIMEOUT,

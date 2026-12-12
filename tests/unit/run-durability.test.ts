@@ -755,7 +755,9 @@ describe("chunked runs", () => {
     legacy.createdAt = new Date(Date.now() - 10 * 60 * 1000).toISOString();
     await store.save(legacy);
 
+    const work = vi.spyOn(orch as unknown as { stepBody: () => Promise<void> }, "stepBody").mockResolvedValue();
     expect((await orch.resume(id, { origin: "https://rehearsal.example.com", inline: true })).resumed).toBe(true);
+    expect(work).toHaveBeenCalledOnce();
     const after = (await store.get(id))!;
     expect(after.runToken).toEqual(expect.any(String));
     expect(after.runOrigin).toBe("https://rehearsal.example.com");

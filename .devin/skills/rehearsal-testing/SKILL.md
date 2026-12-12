@@ -21,9 +21,10 @@ eval cases.** `npm run check:skill-sync` fails the build otherwise.
 
 Browserbase simulation caps hosted starts at five. It defers when only the
 slice's save margin remains and saves only settled outcomes when the deadline
-interrupts the swarm. Verification selects only swarm journeys with recorded
-actions. Stagehand discovery validates document requests before sending them,
-including each redirect hop.
+interrupts the swarm. If no hosted journey settles, simulate samples the
+discovered graph without model calls or another swarm. Verification can replay
+landing-page successes as well as recorded actions. Stagehand discovery validates
+document requests before sending them, including each redirect hop.
 
 ## Run lifecycle (not a pipeline stage)
 
