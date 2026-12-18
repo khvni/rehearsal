@@ -8,6 +8,8 @@ import { Orchestrator } from "@/lib/orchestrator";
 import { rollupBrand } from "@/lib/rebuild";
 import { buildPage, deterministicPlan } from "@/lib/rebuild/site";
 import { GET } from "@/app/experiments/[id]/rb/[[...path]]/route";
+import { GET as getPreview } from "@/app/experiments/[id]/preview/[slug]/route";
+import { GET as getLegacyRebuild } from "@/app/experiments/[id]/rebuild/[slug]/route";
 import { POST } from "@/app/api/experiments/[id]/[stage]/route";
 
 const allowance = vi.hoisted(() => vi.fn(async () => true));
@@ -148,6 +150,7 @@ describe("rebuilt site route", () => {
       expect(res.status).toBe(200);
       expect(res.headers.get("content-type")).toContain("text/html");
       expect(res.headers.get("cache-control")).toBe("no-store");
+      expect(res.headers.get("x-robots-tag")).toBe("noindex");
       const html = await res.text();
       expect(html).toContain(`/experiments/${ID}/rb/_assets/site.css`);
       expect(html).toContain("Useful resources");
@@ -161,6 +164,7 @@ describe("rebuilt site route", () => {
     const css = await get(["_assets", "site.css"]);
     expect(css.status).toBe(200);
     expect(css.headers.get("content-type")).toContain("text/css");
+    expect(css.headers.has("x-robots-tag")).toBe(false);
     expect(await css.text()).toContain(".rb-container");
     const missing = await get(["not-crawled"]);
     expect(missing.status).toBe(404);
@@ -197,6 +201,46 @@ describe("rebuilt site route", () => {
     expect((await get()).status).toBe(404);
     expect((await get([], "exp_00000000")).status).toBe(404);
   });
+});
+
+it("serves legacy rebuild and mockup HTML directly without indexing", async () => {
+  const exp = fixture(1);
+  const brand = rollupBrand(exp.graph!.states);
+  const html = "<!DOCTYPE html><h1>Generated fixture</h1>";
+  const page = {
+    slug: "home",
+    title: "Generated fixture",
+    summary: "A fixture",
+    html,
+    source: "template" as const,
+    bytes: html.length,
+  };
+  exp.rebuild = {
+    generatedAt: exp.createdAt,
+    brand,
+    goals: [],
+    pages: [{ ...page, goal: exp.goal }],
+    llm: "fixture",
+  };
+  exp.mockup = {
+    generatedAt: exp.createdAt,
+    brand,
+    pages: [{ ...page, sourceUrl: exp.targetUrl }],
+    llm: "fixture",
+  };
+  setup(exp);
+  for (const [segment, handler] of [
+    ["preview", getPreview],
+    ["rebuild", getLegacyRebuild],
+  ] as const) {
+    const res = await handler(
+      new Request(`http://localhost/experiments/${ID}/${segment}/home`),
+      { params: Promise.resolve({ id: ID, slug: "home" }) },
+    );
+    expect(res.status).toBe(200);
+    expect(res.headers.get("x-robots-tag")).toBe("noindex");
+    expect(await res.text()).toBe(html);
+  }
 });
 
 describe("rebuild stage API", () => {

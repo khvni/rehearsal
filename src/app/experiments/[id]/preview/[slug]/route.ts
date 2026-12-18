@@ -21,6 +21,7 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
   return new Response(page.html, {
     headers: {
       "content-type": "text/html; charset=utf-8",
+      "x-robots-tag": "noindex",
       "cache-control": "no-store",
       // Mockups are pure markup: generated HTML could still carry an injected
       // handler or remote src, so nothing may execute or load — ever.
