@@ -19,6 +19,10 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
   const page = experiment.rebuild.pages.find((p) => p.slug === slug);
   if (!page) return NextResponse.json({ error: `no rebuilt page ${slug}` }, { status: 404 });
   return new Response(page.html, {
-    headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" },
+    headers: {
+      "content-type": "text/html; charset=utf-8",
+      "x-robots-tag": "noindex",
+      "cache-control": "no-store",
+    },
   });
 }

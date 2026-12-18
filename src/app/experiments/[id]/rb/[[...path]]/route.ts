@@ -42,6 +42,7 @@ export async function GET(
     headers: {
       ...headers,
       "content-type": "text/html; charset=utf-8",
+      "x-robots-tag": "noindex",
       "cache-control": "no-store",
     },
   });
